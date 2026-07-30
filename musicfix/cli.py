@@ -1,11 +1,13 @@
 """
-Command-line interface for musicfix.
+Command-line interface for musicfix with multi-threaded parallel processing.
 """
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import click
 from rich.console import Console
 from rich.table import Table
+from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from musicfix.config import Config
 from musicfix.database import Database
@@ -15,6 +17,7 @@ from musicfix.report import ReportGenerator
 from musicfix.repair import MetadataFetcher
 from musicfix.media import MediaFetcher
 from musicfix.organizer import TrackOrganizer
+from musicfix.models import Track
 
 console = Console()
 
@@ -59,38 +62,105 @@ def scan(path: Path, report: Path):
         console.print(f"[bold green]Report saved to:[/] {report}")
 
 
+def _process_single_track(track: Track, fetcher: MetadataFetcher) -> str:
+    """Processes repair, search fallback, lyrics, and cover art for one track."""
+    status_messages = []
+    
+    title = track.metadata.title or track.path.stem.replace("_", " ").strip()
+    artist = track.metadata.artist
+
+    # 1. Search MusicBrainz if missing album art ID or clean metadata
+    if not track.metadata.musicbrainz_album_id or not track.metadata.title:
+        repaired_meta = fetcher.search_musicbrainz(title, artist)
+        if repaired_meta:
+            if repaired_meta.title:
+                track.metadata.title = repaired_meta.title
+            if repaired_meta.artist:
+                track.metadata.artist = repaired_meta.artist
+            if repaired_meta.album:
+                track.metadata.album = repaired_meta.album
+            if repaired_meta.musicbrainz_album_id:
+                track.metadata.musicbrainz_album_id = repaired_meta.musicbrainz_album_id
+            status_messages.append("Metadata matched")
+
+    # 2. Download Album Cover Art if album ID is present
+    if track.metadata.musicbrainz_album_id:
+        art_bytes = MediaFetcher.fetch_cover_art(track.metadata.musicbrainz_album_id)
+        if art_bytes:
+            if MediaFetcher.embed_cover_art(track.path, art_bytes):
+                status_messages.append("Art embedded")
+
+    # 3. Synchronized Lyrics (skipped automatically if instrumental or not on LRCLIB)
+    search_title = track.metadata.title or title
+    search_artist = track.metadata.artist or artist
+    if search_title:
+        lyrics = MediaFetcher.fetch_lyrics(search_title, search_artist or "", track.metadata.album)
+        if lyrics and lyrics.get("synced"):
+            MediaFetcher.save_lrc_file(track.path, lyrics["synced"])
+            status_messages.append("Lyrics saved")
+
+    if status_messages:
+        return f"{track.path.name} -> {', '.join(status_messages)}"
+    return f"{track.path.name} -> No remote matches"
+
+
 @main.command()
 @click.option("--path", "-p", type=click.Path(exists=True, file_okay=False, path_type=Path), required=True, help="Directory to fix.")
-def fix(path: Path):
-    """Fix metadata, download high-res art, get lyrics, and rename files."""
+@click.option("--workers", "-w", type=int, default=4, help="Number of parallel network threads.")
+def fix(path: Path, workers: int):
+    """Fix metadata, download high-res art, get lyrics, and rename files in parallel."""
     config = Config(library_dir=path)
     fetcher = MetadataFetcher(config)
-    
-    console.print(f"[bold green]Starting full repair on:[/] {path}")
     scanner = Scanner(config)
+    
+    console.print(f"[bold green]Scanning tracks in:[/] {path}")
+    tracks = list(scanner.scan_directory(path))
+    total = len(tracks)
+
+    console.print(f"[bold blue]Processing {total} tracks in parallel using {workers} worker threads...[/bold blue]\n")
+
+    completed = 0
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Repairing tracks...", total=total)
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(_process_single_track, track, fetcher): track for track in tracks}
+            
+            for future in as_completed(futures):
+                try:
+                    result_msg = future.result()
+                except Exception:
+                    pass
+                completed += 1
+                progress.update(task, advance=1)
+
+    console.print(f"\n[bold green]Successfully finished processing {completed} tracks![/bold green]")
+
+
+@main.command()
+@click.option("--path", "-p", type=click.Path(exists=True, file_okay=False, path_type=Path), required=True, help="Directory to organize.")
+def organize(path: Path):
+    """Organize music files into Artist/Album folder structures."""
+    config = Config(library_dir=path)
+    scanner = Scanner(config)
+    organizer = TrackOrganizer(config)
+
+    console.print(f"[bold green]Scanning tracks to organize in:[/] {path}")
     tracks = list(scanner.scan_directory(path))
 
-    fixed_count = 0
+    moved = 0
     for track in tracks:
-        console.print(f"\n[cyan]Processing:[/] {track.path.name}")
-        
-        # 1. Fetch Lyrics if available
-        if track.metadata.title and track.metadata.artist:
-            lyrics = MediaFetcher.fetch_lyrics(track.metadata.title, track.metadata.artist, track.metadata.album)
-            if lyrics and lyrics.get("synced"):
-                MediaFetcher.save_lrc_file(track.path, lyrics["synced"])
-                console.print("  [dim]✔ Saved .lrc lyrics[/dim]")
+        new_path = organizer.organize_track(track)
+        if new_path and new_path != track.path:
+            moved += 1
 
-        # 2. Cover Art
-        if track.metadata.musicbrainz_album_id:
-            art_bytes = MediaFetcher.fetch_cover_art(track.metadata.musicbrainz_album_id)
-            if art_bytes:
-                MediaFetcher.embed_cover_art(track.path, art_bytes)
-                console.print("  [dim]✔ Embedded high-res album art[/dim]")
-
-        fixed_count += 1
-
-    console.print(f"\n[bold green]Finished processing {fixed_count} tracks![/bold green]")
+    console.print(f"[bold green]Successfully organized {moved} tracks![/bold green]")
 
 
 if __name__ == "__main__":
