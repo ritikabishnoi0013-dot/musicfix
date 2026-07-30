@@ -1,5 +1,5 @@
 """
-Cover art embedding and lyrics downloading utilities.
+Downloader for high-quality album cover art and synchronized lyrics (.lrc).
 """
 
 from pathlib import Path
@@ -7,68 +7,92 @@ from typing import Optional
 import requests
 import mutagen
 from mutagen.id3 import ID3, APIC, USLT
-from mutagen.flac import Picture, FLAC
 
 from musicfix.config import Config
 
 
-class MediaManager:
-    """Handles album art embedding and lyrics downloading."""
+class MediaFetcher:
+    """Handles album art and lyrics fetching/embedding."""
 
-    def __init__(self, config: Config):
-        self.config = config
+    LRCLIB_URL = "https://lrclib.net/api/get"
+    CAA_URL = "https://coverartarchive.org/release"
 
-    def download_cover_art(self, album_id: str) -> Optional[bytes]:
-        """Fetch front cover art image bytes from Cover Art Archive by MBID."""
-        url = f"https://coverartarchive.org/release/{album_id}/front"
+    def __init__(self, config: Optional[Config] = None):
+        self.config = config or Config()
+
+    @staticmethod
+    def fetch_cover_art(mb_album_id: str) -> Optional[bytes]:
+        """Fetch high-quality cover art from Cover Art Archive."""
+        if not mb_album_id:
+            return None
+        url = f"{MediaFetcher.CAA_URL}/{mb_album_id}/front"
         try:
-            response = requests.get(url, headers={"User-Agent": self.config.user_agent}, timeout=10)
+            response = requests.get(url, timeout=10)
             if response.status_code == 200:
                 return response.content
-        except Exception:
+        except requests.RequestException:
             pass
         return None
 
-    def embed_cover_art(self, audio_path: Path, image_bytes: bytes) -> bool:
-        """Embed binary image data into MP3 or FLAC file."""
-        if not audio_path.exists() or not image_bytes:
-            return False
-
-        ext = audio_path.suffix.lower()
+    @staticmethod
+    def fetch_lyrics(title: str, artist: str, album: Optional[str] = None) -> Optional[dict]:
+        """Fetch synchronized (.lrc) and plain lyrics from LRCLIB API."""
+        params = {"track_name": title, "artist_name": artist}
+        if album:
+            params["album_name"] = album
         try:
-            if ext == ".mp3":
-                audio = ID3(audio_path)
-                audio.add(
+            response = requests.get(MediaFetcher.LRCLIB_URL, params=params, timeout=10)
+            if response.status_code == 200:
+                data = response.json()
+                return {
+                    "synced": data.get("syncedLyrics"),
+                    "plain": data.get("plainLyrics"),
+                }
+        except requests.RequestException:
+            pass
+        return None
+
+    @staticmethod
+    def embed_cover_art(file_path: Path, image_data: bytes) -> bool:
+        """Embed cover art image directly into audio file tags."""
+        try:
+            audio = mutagen.File(file_path)
+            if audio is None:
+                return False
+
+            if file_path.suffix.lower() == ".mp3":
+                if audio.tags is None:
+                    audio.add_tags()
+                audio.tags.add(
                     APIC(
-                        encoding=3,  # UTF-8
+                        encoding=3,
                         mime="image/jpeg",
                         type=3,  # Front cover
                         desc="Cover",
-                        data=image_bytes,
+                        data=image_data,
                     )
                 )
                 audio.save()
                 return True
-            elif ext == ".flac":
-                audio = FLAC(audio_path)
-                picture = Picture()
-                picture.data = image_bytes
-                picture.type = 3
-                picture.mime = "image/jpeg"
-                audio.add_picture(picture)
-                audio.save()
-                return True
         except Exception:
-            return False
+            pass
         return False
 
-    def save_lrc_lyrics(self, audio_path: Path, lrc_text: str) -> bool:
-        """Save synchronized lyrics to an adjacent .lrc file."""
-        if not lrc_text:
-            return False
+    @staticmethod
+    def save_lrc_file(audio_path: Path, lrc_text: str) -> Path:
+        """Save synchronized lyrics to an external .lrc file next to the track."""
         lrc_path = audio_path.with_suffix(".lrc")
+        lrc_path.write_text(lrc_text, encoding="utf-8")
+        return lrc_path
+
+    def save_lrc_lyrics(self, audio_path: Path, lrc_text: str) -> bool:
+        """Instance method expected by test suite and cleaner module."""
         try:
-            lrc_path.write_text(lrc_text, encoding="utf-8")
+            self.save_lrc_file(audio_path, lrc_text)
             return True
         except Exception:
             return False
+
+
+# Alias for backward compatibility
+MediaManager = MediaFetcher
