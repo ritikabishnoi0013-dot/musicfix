@@ -41,13 +41,11 @@ class TrackOrganizer:
 
     @staticmethod
     def generate_clean_filename(metadata: TrackMetadata, original_ext: str) -> str:
-        """Generate official filename: '01 - Artist - Title.ext'."""
-        track_str = f"{metadata.track_number:02d} - " if metadata.track_number else ""
-        artist_str = f"{metadata.artist} - " if metadata.artist else ""
+        """Generate official filename using ONLY the Title: 'Title.mp3'."""
         title_str = metadata.title or "Unknown Track"
         
-        # Clean invalid filename characters
-        raw_name = f"{track_str}{artist_str}{title_str}{original_ext}"
+        # Clean invalid filename characters reserved by OS filesystems
+        raw_name = f"{title_str}{original_ext}"
         for char in '<>:"/\\|?*':
             raw_name = raw_name.replace(char, "_")
         return raw_name
