@@ -34,5 +34,5 @@ Before using MusicFix, ensure you have the following installed on your system:
 Open your terminal and navigate to where you want the project saved:
 
 ```bash
-git clone [https://github.com/ritikabishnoi0013-dot/musicfix.git](https://github.com/ritika/musicfix.git)
+git clone https://github.com/ritikabishnoi0013-dot/musicfix.git
 cd musicfix
