@@ -1,13 +1,21 @@
+# Python / Virtual Environment
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+
+# Testing & Coverage
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
 .coverage
+htmlcov/
+
+# Build & Package artifacts
+*.egg-info/
 dist/
 build/
-*.db
-*.sqlite3
-report.html
-/*.egg-info/
+
+# IDE / OS junk
+.DS_Store
+.vscode/
+.idea/
